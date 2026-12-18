@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Dual Cam – 16:9 + 9:16</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#0b0b0d;color:#f2f2f3;font:15px/1.4 -apple-system,system-ui,sans-serif}
+body{display:flex;flex-direction:column;min-height:100dvh}
+#stage{position:relative;flex:1;min-height:45vh;background:#000}
+#view{position:absolute;inset:0;width:100%;height:100%}
+#msg{position:absolute;left:12px;right:12px;top:12px;padding:10px 12px;border-radius:10px;background:rgba(0,0,0,.7);font-size:13px;display:none}
+#timer{position:absolute;top:12px;right:12px;padding:4px 10px;border-radius:99px;background:rgba(0,0,0,.6);font-variant-numeric:tabular-nums;display:none}
+#timer.on{display:block;color:#ff453a}
+#ctrl{padding:12px 14px calc(12px + env(safe-area-inset-bottom));background:#151518;display:grid;gap:10px}
+.row{display:flex;gap:10px;align-items:center}
+select,button{font:inherit;color:inherit;background:#26262b;border:0;border-radius:10px;padding:10px 12px}
+select{flex:1}
+label{font-size:12px;color:#9a9aa2;white-space:nowrap}
+input[type=range]{flex:1}
+#rec{width:68px;height:68px;border-radius:50%;background:#fff;border:5px solid #555;padding:0;margin:0 auto;display:block;position:relative}
+#rec::after{content:"";position:absolute;inset:8px;border-radius:50%;background:#ff3b30;transition:.15s}
+#rec.on::after{inset:20px;border-radius:6px}
+.leg{display:flex;gap:14px;font-size:12px;color:#9a9aa2;justify-content:center}
+.leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+#res{padding:0 14px 20px;display:grid;gap:14px}
+.card{background:#151518;border-radius:14px;padding:12px;display:grid;gap:8px}
+.card video{width:100%;max-height:50vh;background:#000;border-radius:8px}
+.card b{font-size:14px}
+.card button{background:#0a84ff;font-weight:600}
+small{color:#9a9aa2}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="view"></canvas>
+  <div id="msg"></div>
+  <div id="timer">00:00</div>
+</div>
+<div id="ctrl">
+  <div class="leg"><span><i style="background:#3b82f6"></i>Horizontal 16:9</span><span><i style="background:#f59e0b"></i>Vertical 9:16</span></div>
+  <div class="row">
+    <select id="q" aria-label="Qualité">
+      <option value="1080" selected>1080p (recommandé)</option>
+      <option value="4k">4K (lourd)</option>
+      <option value="720">720p</option>
+    </select>
+    <button id="flip">Retourner</button>
+  </div>
+  <div class="row"><label for="off">Cadre vertical</label><input id="off" type="range" min="-100" max="100" value="0"></div>
+  <button id="rec" aria-label="Enregistrer"></button>
+</div>
+<div id="res"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const vid = document.createElement('video');
+vid.muted = true; vid.playsInline = true; vid.setAttribute('playsinline', '');
+const view = $('#view'), vctx = view.getContext('2d');
+const cL = document.createElement('canvas'), cP = document.createElement('canvas');
+const xL = cL.getContext('2d'), xP = cP.getContext('2d');
+const Q = { '720': [1280, 720], '1080': [1920, 1080], '4k': [3840, 2160] };
+let stream = null, facing = 'environment', rec = null, wake = null, t0 = 0, tick = 0;
+
+function note(t) { const m = $('#msg'); m.textContent = t; m.style.display = t ? 'block' : 'none'; }
+
+async function start() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    note("Caméra indisponible dans ce contexte. Ouvre la page directement dans Safari."); return;
+  }
+  const [w, h] = Q[$('#q').value];
+  const video = { facingMode: { ideal: facing }, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 30 } };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
+    note('');
+  } catch (e) {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+      note('Micro refusé : enregistrement sans son.');
+    } catch (e2) {
+      note("Accès caméra refusé ou bloqué (" + (e2.name || 'erreur') + "). Autorise la caméra pour ce site, ou ouvre la page hors de l'aperçu intégré.");
+      return;
+    }
+  }
+  vid.srcObject = stream;
+  await vid.play().catch(() => {});
+}
+
+function crops() {
+  const vw = vid.videoWidth, vh = vid.videoHeight;
+  const lw = Math.min(vw, vh * 16 / 9), lh = lw * 9 / 16;
+  const ph = Math.min(vh, vw * 16 / 9), pw = ph * 9 / 16;
+  const o = +$('#off').value / 100;
+  return {
+    vw, vh,
+    L: [(vw - lw) / 2, (vh - lh) / 2, lw, lh],
+    P: [(vw - pw) / 2 + o * (vw - pw) / 2, (vh - ph) / 2, pw, ph]
+  };
+}
+
+function loop() {
+  requestAnimationFrame(loop);
+  if (!vid.videoWidth) return;
+  const box = $('#stage'), dpr = Math.min(devicePixelRatio || 1, 2);
+  const W = Math.round(box.clientWidth * dpr), H = Math.round(box.clientHeight * dpr);
+  if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
+  const c = crops();
+  const s = Math.min(W / c.vw, H / c.vh), dx = (W - c.vw * s) / 2, dy = (H - c.vh * s) / 2;
+  vctx.fillStyle = '#000'; vctx.fillRect(0, 0, W, H);
+  vctx.drawImage(vid, dx, dy, c.vw * s, c.vh * s);
+  const lw = 3 * dpr;
+  vctx.lineWidth = lw;
+  vctx.strokeStyle = '#3b82f6';
+  vctx.strokeRect(dx + c.L[0] * s, dy + c.L[1] * s, c.L[2] * s, c.L[3] * s);
+  vctx.strokeStyle = '#f59e0b'; vctx.setLineDash([10 * dpr, 6 * dpr]);
+  vctx.strokeRect(dx + c.P[0] * s, dy + c.P[1] * s, c.P[2] * s, c.P[3] * s);
+  vctx.setLineDash([]);
+  if (rec) {
+    xL.drawImage(vid, c.L[0], c.L[1], c.L[2], c.L[3], 0, 0, cL.width, cL.height);
+    xP.drawImage(vid, c.P[0], c.P[1], c.P[2], c.P[3], 0, 0, cP.width, cP.height);
+  }
+}
+
+function pickMime() {
+  const list = ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  return list.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+}
+
+function makeRecorder(canvas, bps, mt) {
+  const s = canvas.captureStream(30);
+  if (stream) stream.getAudioTracks().forEach(t => s.addTrack(t));
+  const chunks = [];
+  const r = new MediaRecorder(s, { mimeType: mt || undefined, videoBitsPerSecond: bps });
+  r.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  r.done = new Promise(res => { r.onstop = () => res(new Blob(chunks, { type: (mt || 'video/mp4').split(';')[0] })); });
+  return r;
+}
+
+async function startRec() {
+  if (!stream || !vid.videoWidth) { note("Pas d'image caméra."); return; }
+  if (!window.MediaRecorder) { note("Enregistrement non supporté sur ce navigateur."); return; }
+  const c = crops();
+  const k = Math.min(1, 3840 / c.L[2], 3840 / c.P[3]);
+  cL.width = Math.max(32, Math.floor(c.L[2] * k / 32) * 32); cL.height = cL.width * 9 / 16;
+  cP.height = Math.max(32, Math.floor(c.P[3] * k / 32) * 32); cP.width = cP.height * 9 / 16;
+  const mt = pickMime();
+  const big = cL.width > 2000;
+  const rL = makeRecorder(cL, big ? 40e6 : 14e6, mt);
+  const rP = makeRecorder(cP, big ? 30e6 : 10e6, mt);
+  rec = { rL, rP, mt };
+  rL.start(1000); rP.start(1000);
+  $('#rec').classList.add('on'); $('#timer').classList.add('on');
+  $('#q').disabled = $('#flip').disabled = true;
+  t0 = Date.now();
+  tick = setInterval(() => {
+    const s = Math.floor((Date.now() - t0) / 1000);
+    $('#timer').textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }, 250);
+  try { wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+
+async function stopRec() {
+  const { rL, rP, mt } = rec;
+  rec = null; clearInterval(tick);
+  rL.stop(); rP.stop();
+  $('#rec').classList.remove('on'); $('#timer').classList.remove('on');
+  $('#q').disabled = $('#flip').disabled = false;
+  try { wake && wake.release(); } catch (e) {}
+  const [bL, bP] = await Promise.all([rL.done, rP.done]);
+  const ext = (mt || 'video/mp4').includes('webm') ? 'webm' : 'mp4';
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  addCard('Horizontal 16:9', bL, 'horizontal-' + stamp + '.' + ext);
+  addCard('Vertical 9:16', bP, 'vertical-' + stamp + '.' + ext);
+}
+
+function addCard(title, blob, name) {
+  const url = URL.createObjectURL(blob);
+  const d = document.createElement('div'); d.className = 'card';
+  d.innerHTML = '<b></b><video controls playsinline></video><button>Enregistrer / Partager</button><small></small>';
+  d.querySelector('b').textContent = title;
+  d.querySelector('video').src = url;
+  d.querySelector('small').textContent = (blob.size / 1048576).toFixed(1) + ' Mo · ' + name;
+  d.querySelector('button').onclick = async () => {
+    const f = new File([blob], name, { type: blob.type });
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f] }); return; }
+    } catch (e) { if (e.name === 'AbortError') return; }
+    const a = document.createElement('a'); a.href = url; a.download = name; a.click();
+  };
+  $('#res').prepend(d);
+}
+
+$('#rec').onclick = () => rec ? stopRec() : startRec();
+$('#flip').onclick = () => { facing = facing === 'environment' ? 'user' : 'environment'; start(); };
+$('#q').onchange = start;
+document.addEventListener('visibilitychange', () => { if (document.hidden && rec) note("Ne quitte pas l'écran pendant l'enregistrement : l'image se fige en arrière-plan."); });
+loop(); start();
+</script>
+</body>
+</html>
